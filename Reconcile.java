@@ -1,10 +1,13 @@
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -17,10 +20,30 @@ import java.util.TreeMap;
  */
 public class Reconcile {
 
-    /** Cents the bank settled for each payment: {payment_id: cents}. Adds up the CREDIT lines. */
+    /** Ledger dollars ("125.50") to cents (12550), exactly. */
+    static long toCents(String dollars) {
+        return new BigDecimal(dollars.trim()).movePointRight(2).longValueExact();
+    }
+
+    /** Payment ids that have at least one RETURN line at the bank. */
+    static Set<String> returnedIds(List<Map<String, String>> bank) {
+        Set<String> returned = new HashSet<>();
+        for (Map<String, String> row : bank) {
+            if (row.get("type").equals("RETURN")) returned.add(row.get("payment_id"));
+        }
+        return returned;
+    }
+
+    /**
+     * Cents the bank settled for each payment: {payment_id: cents}. Adds up the CREDIT lines.
+     * A trace_id seen before is the same money sent twice and is counted once.
+     */
     static Map<String, Long> settledCents(List<Map<String, String>> bank) {
         Map<String, Long> settled = new HashMap<>();
+        Set<String> seenTraces = new HashSet<>();
         for (Map<String, String> row : bank) {
+            String trace = row.get("trace_id");
+            if (trace != null && !seenTraces.add(trace)) continue; // same trace = same money
             if (row.get("type").equals("CREDIT")) {
                 String pid = row.get("payment_id");
                 settled.merge(pid, Long.parseLong(row.get("amount_cents")), Long::sum);
@@ -37,7 +60,7 @@ public class Reconcile {
             String pid = row.get("payment_id");
             if (!settled.containsKey(pid)) {
                 results.put(pid, "missing_at_bank");
-            } else if (Double.parseDouble(row.get("amount")) == settled.get(pid)) {
+            } else if (toCents(row.get("amount")) == settled.get(pid)) {
                 results.put(pid, "matched");
             } else {
                 results.put(pid, "amount_mismatch");
@@ -46,6 +69,9 @@ public class Reconcile {
 
         for (String pid : settled.keySet()) {
             results.putIfAbsent(pid, "not_in_ledger");
+        }
+        for (String pid : returnedIds(bank)) {
+            results.put(pid, "returned"); // a RETURN line wins over every other result
         }
         return results;
     }
